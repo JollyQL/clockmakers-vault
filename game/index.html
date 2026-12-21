@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Clockmaker's Vault — an escape room</title>
+<style>
+  html,body{margin:0;padding:0;background:#060b14;height:100%;overflow:hidden}
+  #wrap{display:flex;align-items:center;justify-content:center;height:100%}
+  canvas{box-shadow:0 0 60px rgba(0,0,0,.8);border-radius:6px;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+/* The Clockmaker's Vault — a point-and-click escape room in one frame.
+   Locked in a brass-and-teal clockmaker's workshop at midnight, you must
+   open three locks: a padlocked drawer, a rusted gear mechanism driven by
+   the great wall clock, and the vault door's keypad. A clue hides in plain
+   sight in the painting. Mouse to explore and use items; H = hint,
+   R = restart, digits type on the keypad, Esc closes a close-up. */
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 1280, H = 720;
+const CODE = '4193';            // sung by the bells once the clock is right
+const TARGET = { h: 7, m: 25 }; // the hour painted in the picture
+
+const G = {};
+function reset() {
+  Object.assign(G, {
+    state: 'play',            // play | win | lose
+    panel: null,              // null | clock | keypad | blueprint | painting | book
+    timeLeft: 12 * 60, moves: 0, hints: 3, score: 1000,
+    inv: [], selected: null,
+    rugLifted: false, keyTaken: false, drawerOpen: false, drawerLooted: false,
+    bookOpen: false, gearTaken: false, gearPlaced: false, oiled: false,
+    clockH: 12, clockM: 0, clockSolved: false, codeKnown: false,
+    keypad: '', vaultOpen: false, escaped: false,
+    msg: 'Midnight. The vault door is sealed and the great clock has stopped. Find a way out.',
+    msgT: 0, hover: null, shake: 0, bellFlash: -1, bellT: 0, winT: 0,
+    seen: {},
+  });
+}
+reset();
+
+const ITEMS = {
+  key:       { name: 'Brass Key',   icon: 'key' },
+  oil:       { name: 'Oil Can',     icon: 'oil' },
+  blueprint: { name: 'Blueprint',   icon: 'blueprint' },
+  gear:      { name: 'Brass Gear',  icon: 'gear' },
+};
+function say(t) { G.msg = t; G.msgT = 0; }
+function give(id) { if (!G.inv.includes(id)) G.inv.push(id); }
+function objective() {
+  if (G.escaped) return 'You are free.';
+  if (G.vaultOpen) return 'The vault door stands open — step through!';
+  if (G.codeKnown) return 'Enter the bells\u2019 number on the vault keypad.';
+  if (G.clockSolved) return 'Listen to the bells\u2026';
+  if (G.gearPlaced && G.oiled) return 'Set the great clock to the hour in the painting.';
+  if (G.gearPlaced) return 'The placed gear is rusted stiff. Oil the mechanism.';
+  if (G.oiled) return 'A gear is missing from the mechanism. Find one.';
+  if (G.drawerLooted) return 'Repair the gear mechanism under the great clock.';
+  if (G.drawerOpen) return 'Search the open drawer.';
+  if (G.keyTaken) return 'Unlock the padlocked workbench drawer.';
+  return 'Explore the workshop. Something glints under the rug\u2026';
+}
+const HINTS = [
+  () => !G.keyTaken ? 'Lift the corner of the rug by the workbench.' : null,
+  () => !G.drawerOpen ? 'Select the Brass Key in your inventory, then click the drawer padlock.' : null,
+  () => !G.drawerLooted ? 'Take everything from the drawer: the oil can and the blueprint.' : null,
+  () => !G.gearTaken ? 'A thick book on the shelf is hollow. Click the bookshelf.' : null,
+  () => !G.gearPlaced ? 'Select the Brass Gear, then click the empty axle on the gear wall.' : null,
+  () => !G.oiled ? 'Select the Oil Can, then click the rusted gears.' : null,
+  () => !G.clockSolved ? 'The painting shows a clock tower at 7:25. Click the great clock and set its hands.' : null,
+  () => !G.codeKnown ? 'Watch the four bells above the vault door.' : null,
+  () => !G.vaultOpen ? 'The bells sang 4 \u00b7 1 \u00b7 9 \u00b7 3. Type it on the keypad.' : null,
+  () => 'Click the open vault door to escape.',
+];
+function useHint() {
+  if (G.state !== 'play') return;
+  if (G.hints <= 0) { say('No hints left. Trust the room.'); return; }
+  for (const h of HINTS) { const t = h(); if (t) { G.hints--; G.score -= 100; say('Hint: ' + t); return; } }
+}
+
+/* ---------- hotspots (room coordinates) ---------- */
+const SPOTS = [
+  { id: 'rug',      x: 250, y: 600, w: 300, h: 62,  label: 'Rug' },
+  { id: 'drawer',   x: 128, y: 448, w: 210, h: 86,  label: 'Padlocked drawer' },
+  { id: 'bench',    x: 96,  y: 372, w: 300, h: 80,  label: 'Workbench' },
+  { id: 'shelf',    x: 428, y: 210, w: 150, h: 300, label: 'Bookshelf' },
+  { id: 'painting', x: 620, y: 128, w: 150, h: 118, label: 'Painting' },
+  { id: 'clock',    x: 806, y: 96,  w: 150, h: 210, label: 'Great clock' },
+  { id: 'gears',    x: 600, y: 330, w: 360, h: 210, label: 'Gear mechanism' },
+  { id: 'keypad',   x: 1122, y: 330, w: 66, h: 104, label: 'Vault keypad' },
+  { id: 'vault',    x: 982, y: 150, w: 132, h: 360, label: 'Vault door' },
+  { id: 'window',   x: 120, y: 110, w: 170, h: 220, label: 'Window' },
+  { id: 'plant',    x: 40,  y: 470, w: 70,  h: 130, label: 'Plant' },
+];
+function spotAt(x, y) {
+  for (let i = SPOTS.length - 1; i >= 0; i--) {
+    const s = SPOTS[i];
+    if (x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) return s;
+  }
+  return null;
+}
+
+function act(id) {
+  if (G.state !== 'play' || G.panel) return;
+  G.moves++; G.score = Math.max(0, G.score - 2);
+  const sel = G.selected;
+  if (id === 'rug') {
+    if (!G.keyTaken) {
+      G.rugLifted = true; G.keyTaken = true; give('key');
+      say('Under the rug corner: a small Brass Key. Taken.');
+    } else say('Only dust and a faded pattern under the rug now.');
+  } else if (id === 'drawer') {
+    if (!G.drawerOpen) {
+      if (sel === 'key') {
+        G.drawerOpen = true; G.selected = null; G.score += 60;
+        say('The brass key turns with a click. The drawer slides open.');
+      } else { G.shake = 6; say('Padlocked. The lock is small and brass \u2014 it wants a small brass key.'); }
+    } else if (!G.drawerLooted) {
+      G.drawerLooted = true; give('oil'); give('blueprint'); G.score += 60;
+      say('Inside: an Oil Can and a torn Blueprint. Both taken. Click the blueprint below to read it.');
+    } else say('The drawer is empty but for wood shavings.');
+  } else if (id === 'bench') {
+    say('Screwdrivers, springs and a dismantled pocket watch. Nothing that opens a vault.');
+  } else if (id === 'shelf') {
+    if (!G.gearTaken) {
+      G.bookOpen = true; G.gearTaken = true; give('gear'); G.score += 60;
+      G.panel = 'book';
+      say('One book is hollow \u2014 inside rests a heavy Brass Gear. Taken.');
+    } else say('Clockmaking manuals, all annotated in a careful hand.');
+  } else if (id === 'painting') {
+    G.panel = 'painting';
+    say('A clock tower over a harbour at dawn. Look closely at its face\u2026');
+  } else if (id === 'clock') {
+    G.panel = 'clock';
+    say(G.clockSolved ? 'The great clock ticks, satisfied.' :
+      'The great clock is stopped. Its hands can be set by hand \u2014 but to what hour?');
+  } else if (id === 'gears') {
+    if (sel === 'gear' && !G.gearPlaced) {
+      G.gearPlaced = true; G.selected = null; G.score += 80;
+      say('The brass gear seats onto the empty axle with a deep clunk.');
+    } else if (sel === 'oil' && !G.oiled) {
+      G.oiled = true; G.selected = null; G.score += 80;
+      say('Oil seeps into the rusted teeth. The mechanism shudders, ready to turn.');
+    } else if (!G.gearPlaced) say('An empty axle gapes in the gear train. A gear is missing.');
+    else if (!G.oiled) say('The gears are rusted stiff. They need oil before they will turn.');
+    else if (!G.clockSolved) say('The mechanism is whole and oiled. It waits for the clock to strike the right hour.');
+    else say('The gear train turns smoothly, driving the bells.');
+  } else if (id === 'keypad') {
+    G.panel = 'keypad';
+    say(G.codeKnown ? 'Four digits. The bells sang them clearly.' :
+      'A four-digit keypad. Guessing would take forever \u2014 the room must hold the number.');
+  } else if (id === 'vault') {
+    if (G.vaultOpen) {
+      G.escaped = true; G.state = 'win'; G.winT = 0;
+      G.score += 300 + Math.floor(G.timeLeft / 6);
+      say('Cold night air. You are out!');
+    } else { G.shake = 6; say('A riveted vault door. Its wheel will not budge while the keypad lock holds.'); }
+  } else if (id === 'window') {
+    say('Bars, moonlight, and the harbour far below. No way out here.');
+  } else if (id === 'plant') {
+    say('A fern, thriving on neglect and lamplight.');
+  }
+}
+
+function panelAct(action) {
+  if (G.state !== 'play') return;
+  if (action === 'close') { G.panel = null; return; }
+  G.moves++;
+  if (G.panel === 'clock') {
+    if (action === 'h-') G.clockH = (G.clockH + 11) % 12 || 12;
+    if (action === 'h+') G.clockH = G.clockH % 12 + 1;
+    if (action === 'm-') G.clockM = (G.clockM + 55) % 60;
+    if (action === 'm+') G.clockM = (G.clockM + 5) % 60;
+    if (G.clockH === TARGET.h && G.clockM === TARGET.m && !G.clockSolved) {
+      if (G.gearPlaced && G.oiled) {
+        G.clockSolved = true; G.score += 150; G.bellT = 0; G.panel = null;
+        say('The hands settle at 7:25. Deep in the wall, gears engage \u2014 the bells begin to sing\u2026');
+      } else {
+        say('7:25 \u2014 the painted hour. But the mechanism below cannot turn yet.');
+      }
+    }
+  } else if (G.panel === 'keypad') {
+    if (action === 'clear') G.keypad = '';
+    else if (/^[0-9]$/.test(action) && G.keypad.length < 4) {
+      G.keypad += action;
+      if (G.keypad.length === 4) {
+        if (G.keypad === CODE) {
+          G.vaultOpen = true; G.panel = null; G.score += 200;
+          say('Four soft beeps, then a heavy clunk. The vault door swings open!');
+        } else {
+          G.shake = 8; G.score = Math.max(0, G.score - 25);
+          say('A harsh buzz. Wrong number \u2014 the keypad clears.');
+          G.keypad = '';
+        }
+      }
+    }
+  }
+}
+/* ---------- drawing helpers ---------- */
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function fill(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); }
+function circ(x, y, r, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+function text(t, x, y, size, c, align, weight, font) {
+  ctx.fillStyle = c; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle';
+  ctx.font = (weight || '') + ' ' + size + 'px ' + (font || 'Georgia, serif');
+  ctx.fillText(t, x, y);
+}
+function gearShape(x, y, r, teeth, rot, cBody, cHole) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  ctx.fillStyle = cBody; ctx.beginPath();
+  for (let i = 0; i < teeth; i++) {
+    const a = i / teeth * Math.PI * 2, s = Math.PI * 2 / teeth;
+    ctx.arc(0, 0, r, a, a + s * 0.42);
+    ctx.lineTo(Math.cos(a + s * 0.55) * r * 0.82, Math.sin(a + s * 0.55) * r * 0.82);
+    ctx.arc(0, 0, r * 0.82, a + s * 0.55, a + s * 0.92);
+    ctx.lineTo(Math.cos(a + s) * r, Math.sin(a + s) * r);
+  }
+  ctx.closePath(); ctx.fill();
+  circ(0, 0, r * 0.62, cHole);
+  for (let i = 0; i < 5; i++) {
+    const a = i / 5 * Math.PI * 2;
+    circ(Math.cos(a) * r * 0.4, Math.sin(a) * r * 0.4, r * 0.13, cBody);
+  }
+  circ(0, 0, r * 0.16, cBody); circ(0, 0, r * 0.07, '#2a1c08');
+  ctx.restore();
+}
+function drawItemIcon(icon, x, y, s) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  if (icon === 'key') {
+    ctx.strokeStyle = '#e8b64c'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(-12, 0, 10, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-2, 0); ctx.lineTo(26, 0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(18, 10); ctx.moveTo(26, 0); ctx.lineTo(26, 13); ctx.stroke();
+    circ(-12, 0, 3.5, '#e8b64c');
+  } else if (icon === 'oil') {
+    fill(-13, -6, 26, 26, '#7a4a21'); fill(-13, -6, 26, 6, '#96602e');
+    ctx.fillStyle = '#c9973f'; ctx.beginPath();
+    ctx.moveTo(-6, -6); ctx.lineTo(16, -26); ctx.lineTo(20, -22); ctx.lineTo(4, -6); ctx.closePath(); ctx.fill();
+    circ(19, -25, 3, '#e8b64c');
+    text('OIL', 0, 8, 10, '#f3d9a0', 'center', 'bold', 'Arial');
+  } else if (icon === 'blueprint') {
+    fill(-20, -15, 40, 30, '#1d4e6b'); ctx.strokeStyle = '#bfe3f5'; ctx.lineWidth = 1.6;
+    ctx.strokeRect(-20, -15, 40, 30);
+    ctx.beginPath(); ctx.arc(-7, 0, 8, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-7, 0); ctx.lineTo(-7, -7); ctx.moveTo(-7, 0); ctx.lineTo(-1, 3); ctx.stroke();
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(5, -8 + i * 8); ctx.lineTo(16, -8 + i * 8); ctx.stroke(); }
+  } else if (icon === 'gear') {
+    gearShape(0, 0, 19, 9, 0.4, '#e0a83e', '#17323e');
+  }
+  ctx.restore();
+}
+
+let T = 0; // seconds, for animation
+function drawRoom() {
+  // back wall, side walls, floor
+  const g = ctx.createLinearGradient(0, 60, 0, 560);
+  g.addColorStop(0, '#14333d'); g.addColorStop(0.6, '#102a34'); g.addColorStop(1, '#0b2029');
+  ctx.fillStyle = g; ctx.fillRect(0, 60, W, 500);
+  ctx.fillStyle = '#0d2530';
+  ctx.beginPath(); ctx.moveTo(0, 60); ctx.lineTo(70, 110); ctx.lineTo(70, 540); ctx.lineTo(0, 620); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(W, 60); ctx.lineTo(1210, 110); ctx.lineTo(1210, 540); ctx.lineTo(W, 620); ctx.closePath(); ctx.fill();
+  // wall panelling
+  ctx.strokeStyle = 'rgba(201,151,63,.16)'; ctx.lineWidth = 2;
+  for (let i = 0; i < 6; i++) ctx.strokeRect(96 + i * 188, 96, 160, 420);
+  // floor boards in perspective
+  const fg = ctx.createLinearGradient(0, 540, 0, 660);
+  fg.addColorStop(0, '#3a2a18'); fg.addColorStop(1, '#241809');
+  ctx.fillStyle = fg; ctx.fillRect(0, 540, W, 122);
+  ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = 2;
+  for (let i = -6; i <= 14; i++) {
+    ctx.beginPath(); ctx.moveTo(640 + i * 60, 540); ctx.lineTo(640 + i * 150, 662); ctx.stroke();
+  }
+  for (let i = 0; i < 4; i++) { const y = 556 + i * i * 9 + i * 14; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  fill(0, 534, W, 8, '#5a3d1c'); // skirting
+
+  // rug (corner lifts once searched)
+  ctx.save();
+  ctx.fillStyle = '#5e2233';
+  ctx.beginPath(); ctx.moveTo(300, 566); ctx.lineTo(760, 566); ctx.lineTo(830, 652); ctx.lineTo(230, 652); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(322, 578); ctx.lineTo(742, 578); ctx.lineTo(796, 640); ctx.lineTo(268, 640); ctx.closePath(); ctx.stroke();
+  ctx.strokeStyle = 'rgba(232,182,76,.5)'; ctx.lineWidth = 2;
+  for (let i = 0; i < 5; i++) {
+    const x = 380 + i * 80;
+    ctx.beginPath(); ctx.moveTo(x, 596); ctx.lineTo(x + 22, 610); ctx.lineTo(x, 624); ctx.lineTo(x - 22, 610); ctx.closePath(); ctx.stroke();
+  }
+  if (G.rugLifted) {
+    ctx.fillStyle = '#7a2c42';
+    ctx.beginPath(); ctx.moveTo(230, 652); ctx.lineTo(330, 652); ctx.lineTo(286, 596); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#c9973f'; ctx.stroke();
+  } else {
+    circ(272, 636, 5, 'rgba(255,220,140,' + (0.55 + 0.4 * Math.sin(T * 3)) + ')'); // a glint
+  }
+  ctx.restore();
+
+  drawWindow(); drawBench(); drawShelf(); drawPainting();
+  drawClockAndGears(); drawVault(); drawPlant();
+  // hanging lamps
+  for (const lx of [330, 640, 950]) {
+    ctx.strokeStyle = '#0a0f14'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(lx, 60); ctx.lineTo(lx, 104); ctx.stroke();
+    const lg = ctx.createRadialGradient(lx, 128, 4, lx, 128, 150);
+    lg.addColorStop(0, 'rgba(255,196,96,.34)'); lg.addColorStop(1, 'rgba(255,196,96,0)');
+    ctx.fillStyle = lg; ctx.fillRect(lx - 150, 60, 300, 260);
+    ctx.fillStyle = '#17323e'; ctx.beginPath();
+    ctx.moveTo(lx - 34, 128); ctx.lineTo(lx + 34, 128); ctx.lineTo(lx + 14, 102); ctx.lineTo(lx - 14, 102); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2; ctx.stroke();
+    circ(lx, 132, 9, '#ffd98a');
+  }
+  // dust motes
+  ctx.fillStyle = 'rgba(255,230,180,.35)';
+  for (let i = 0; i < 36; i++) {
+    const x = (i * 173 + Math.sin(T * 0.4 + i) * 14) % W;
+    const y = 110 + (i * 97 + T * 7) % 430;
+    ctx.fillRect(x, y, 2, 2);
+  }
+}
+
+function drawWindow() {
+  fill(118, 108, 174, 224, '#2c1e0e');
+  const sky = ctx.createLinearGradient(0, 118, 0, 322);
+  sky.addColorStop(0, '#0a1c3a'); sky.addColorStop(1, '#1d3a5f');
+  ctx.fillStyle = sky; ctx.fillRect(128, 118, 154, 204);
+  circ(240, 162, 24, '#f4ecd2'); circ(230, 154, 21, '#12294a'); // crescent
+  ctx.fillStyle = '#dfe9ff';
+  for (let i = 0; i < 26; i++) ctx.fillRect(134 + (i * 53) % 142, 126 + (i * 37) % 180, 2, 2);
+  ctx.fillStyle = '#0a1830'; // rooftops
+  ctx.beginPath(); ctx.moveTo(128, 322); ctx.lineTo(128, 288); ctx.lineTo(168, 268); ctx.lineTo(206, 288);
+  ctx.lineTo(206, 322); ctx.lineTo(238, 322); ctx.lineTo(238, 296); ctx.lineTo(282, 278); ctx.lineTo(282, 322); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffd98a';
+  [[150, 300], [186, 306], [256, 304]].forEach(p => ctx.fillRect(p[0], p[1], 6, 8));
+  ctx.strokeStyle = '#2c1e0e'; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(205, 118); ctx.lineTo(205, 322); ctx.moveTo(128, 220); ctx.lineTo(282, 220); ctx.stroke();
+  ctx.strokeStyle = '#10161d'; ctx.lineWidth = 5; // bars
+  for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.moveTo(152 + i * 36, 118); ctx.lineTo(152 + i * 36, 322); ctx.stroke(); }
+  fill(110, 330, 190, 10, '#3a2a18');
+}
+
+function drawBench() {
+  // top, legs, drawer
+  fill(92, 404, 312, 18, '#6b4a24'); fill(92, 404, 312, 5, '#8a6132');
+  fill(104, 422, 18, 118, '#4a3319'); fill(374, 422, 18, 118, '#4a3319');
+  fill(104, 510, 288, 10, '#3a2a18');
+  const dx = 128, dy = 448;
+  fill(dx, dy, 210, 86, '#6b4a24');
+  ctx.strokeStyle = '#2c1e0e'; ctx.lineWidth = 3; ctx.strokeRect(dx, dy, 210, 86);
+  if (G.drawerOpen) {
+    fill(dx + 8, dy + 8, 194, 52, '#2c1e0e');
+    if (!G.drawerLooted) { drawItemIcon('oil', dx + 62, dy + 34, 0.85); drawItemIcon('blueprint', dx + 140, dy + 34, 0.9); }
+    fill(dx - 8, dy + 56, 226, 24, '#8a6132'); // pulled-out front
+    circ(dx + 105, dy + 68, 7, '#e8b64c');
+    text('DRAWER — OPEN', dx + 105, dy + 68, 13, '#2c1e0e', 'center', 'bold', 'Arial');
+  } else {
+    ctx.strokeStyle = '#6b4a24'; ctx.lineWidth = 2; ctx.strokeRect(dx + 10, dy + 10, 190, 66);
+    circ(dx + 105, dy + 30, 6, '#c9973f');
+    // padlock
+    const px = dx + 105, py = dy + 58;
+    ctx.strokeStyle = '#9aa4ad'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(px, py - 8, 11, Math.PI, 0); ctx.stroke();
+    rr(px - 15, py - 8, 30, 26, 4); ctx.fillStyle = '#c9973f'; ctx.fill();
+    circ(px, py + 3, 4, '#2a1c08'); fill(px - 2, py + 3, 4, 8, '#2a1c08');
+  }
+  // on the bench: lamp, watch parts, tools, small clocks
+  const lg = ctx.createRadialGradient(150, 352, 4, 150, 352, 120);
+  lg.addColorStop(0, 'rgba(255,196,96,.4)'); lg.addColorStop(1, 'rgba(255,196,96,0)');
+  ctx.fillStyle = lg; ctx.fillRect(30, 250, 240, 180);
+  ctx.strokeStyle = '#17323e'; ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.moveTo(132, 404); ctx.lineTo(140, 356); ctx.lineTo(162, 344); ctx.stroke();
+  ctx.fillStyle = '#1d4e5e'; ctx.beginPath();
+  ctx.moveTo(146, 330); ctx.lineTo(184, 352); ctx.lineTo(160, 366); ctx.lineTo(138, 348); ctx.closePath(); ctx.fill();
+  circ(160, 352, 7, '#ffd98a');
+  gearShape(238, 392, 15, 8, T * 0.2, '#b98a3a', '#543d20');
+  gearShape(272, 396, 10, 7, -T * 0.3, '#8a6132', '#543d20');
+  circ(318, 390, 15, '#e8ddc0'); ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(318, 390, 15, 0, 7); ctx.stroke();
+  ctx.strokeStyle = '#2a1c08'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(318, 390); ctx.lineTo(318, 379); ctx.moveTo(318, 390); ctx.lineTo(326, 394); ctx.stroke();
+  ctx.strokeStyle = '#9aa4ad'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(196, 398); ctx.lineTo(226, 390); ctx.stroke(); // screwdriver
+  fill(188, 394, 12, 7, '#7a2c42');
+  // shelf above bench with jars and clocks
+  fill(100, 268, 290, 9, '#543d20');
+  const jarCols = ['#2e6b7a', '#7a4a21', '#5e2233', '#2e5e4a'];
+  jarCols.forEach((c, i) => {
+    const x = 122 + i * 44;
+    rr(x, 232, 30, 36, 5); ctx.fillStyle = c; ctx.fill();
+    fill(x + 4, 226, 22, 7, '#c9973f');
+    circ(x + 15, 250, 7, 'rgba(255,255,255,.25)');
+  });
+  circ(332, 246, 21, '#e8ddc0'); ctx.strokeStyle = '#6b4a24'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(332, 246, 21, 0, 7); ctx.stroke();
+  ctx.strokeStyle = '#2a1c08'; ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.moveTo(332, 246); ctx.lineTo(322, 236); ctx.moveTo(332, 246); ctx.lineTo(343, 250); ctx.stroke();
+  fill(360, 238, 24, 30, '#7a2c42'); fill(360, 238, 24, 5, '#c9973f');
+}
+function drawShelf() {
+  fill(426, 206, 154, 336, '#3a2a18');
+  fill(434, 214, 138, 320, '#241809');
+  const cols = ['#7a2c42', '#1d4e5e', '#6b4a24', '#2e5e4a', '#5e3a6b', '#8a3a2a', '#2a4a7a'];
+  for (let row = 0; row < 4; row++) {
+    const y = 222 + row * 80;
+    let x = 442;
+    for (let i = 0; i < 7; i++) {
+      const bw = 13 + ((i * 7 + row * 3) % 8), bh = 52 + ((i * 5 + row) % 12);
+      if (row === 1 && i === 3) { // the hollow book
+        fill(x, y + 62 - bh, bw + 5, bh, '#8a2a2a');
+        fill(x, y + 62 - bh, bw + 5, 6, '#e8b64c');
+        if (G.bookOpen) fill(x + 3, y + 70 - bh, bw - 1, bh - 14, '#120a04');
+      } else {
+        fill(x, y + 62 - bh, bw, bh, cols[(i + row * 2) % cols.length]);
+        fill(x, y + 70 - bh, bw, 3, 'rgba(232,182,76,.7)');
+        fill(x, y + 52, bw, 3, 'rgba(232,182,76,.5)');
+      }
+      x += bw + 3;
+    }
+    fill(434, y + 62, 138, 8, '#543d20');
+  }
+  circ(503, 196, 13, '#c9973f'); // finial clock on top
+  circ(503, 196, 9, '#e8ddc0');
+}
+
+function drawPainting() {
+  const x = 618, y = 126, w = 154, h = 122;
+  fill(x - 8, y - 8, w + 16, h + 16, '#6b4a24');
+  fill(x - 4, y - 4, w + 8, h + 8, '#c9973f');
+  const sky = ctx.createLinearGradient(0, y, 0, y + h);
+  sky.addColorStop(0, '#f2c98a'); sky.addColorStop(0.55, '#e88a5e'); sky.addColorStop(1, '#7a4a6b');
+  ctx.fillStyle = sky; ctx.fillRect(x, y, w, h);
+  circ(x + 118, y + 34, 15, '#fff3d0'); // dawn sun
+  ctx.fillStyle = '#3a2a4a'; // harbour + boats
+  ctx.fillRect(x, y + h - 26, w, 26);
+  ctx.beginPath(); ctx.moveTo(x + 18, y + h - 18); ctx.lineTo(x + 44, y + h - 18); ctx.lineTo(x + 38, y + h - 10); ctx.lineTo(x + 24, y + h - 10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#f4ecd2';
+  ctx.beginPath(); ctx.moveTo(x + 31, y + h - 44); ctx.lineTo(x + 31, y + h - 19); ctx.lineTo(x + 44, y + h - 19); ctx.closePath(); ctx.fill();
+  // clock tower — its face is the clue in plain sight
+  fill(x + 58, y + 30, 34, h - 30, '#4a3350');
+  ctx.fillStyle = '#2c1e38';
+  ctx.beginPath(); ctx.moveTo(x + 52, y + 32); ctx.lineTo(x + 75, y + 6); ctx.lineTo(x + 98, y + 32); ctx.closePath(); ctx.fill();
+  circ(x + 75, y + 52, 14, '#f7efda');
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.arc(x + 75, y + 52, 14, 0, 7); ctx.stroke();
+  drawHands(x + 75, y + 52, 8, 12, TARGET.h, TARGET.m, '#2a1c08', 2.2);
+  fill(x + 68, y + 82, 14, 24, '#241430');
+  circ(x + 75, y + 92, 4, '#ffd98a');
+}
+function drawHands(x, y, lh, lm, h, m, c, wdt) {
+  const ha = ((h % 12) + m / 60) / 12 * Math.PI * 2 - Math.PI / 2;
+  const ma = m / 60 * Math.PI * 2 - Math.PI / 2;
+  ctx.strokeStyle = c; ctx.lineCap = 'round';
+  ctx.lineWidth = wdt; ctx.beginPath(); ctx.moveTo(x, y);
+  ctx.lineTo(x + Math.cos(ha) * lh, y + Math.sin(ha) * lh); ctx.stroke();
+  ctx.lineWidth = wdt * 0.72; ctx.beginPath(); ctx.moveTo(x, y);
+  ctx.lineTo(x + Math.cos(ma) * lm, y + Math.sin(ma) * lm); ctx.stroke();
+  ctx.lineCap = 'butt';
+}
+
+function drawClockAndGears() {
+  const cx = 881, cy = 178;
+  // pendulum case
+  fill(cx - 34, cy + 40, 68, 128, '#543d20');
+  ctx.strokeStyle = '#6b4a24'; ctx.lineWidth = 3; ctx.strokeRect(cx - 34, cy + 40, 68, 128);
+  const swing = G.clockSolved ? Math.sin(T * 2.6) * 0.34 : 0.05;
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(cx, cy + 48);
+  ctx.lineTo(cx + Math.sin(swing) * 96, cy + 48 + Math.cos(swing) * 96); ctx.stroke();
+  circ(cx + Math.sin(swing) * 96, cy + 48 + Math.cos(swing) * 96, 15, '#e0a83e');
+  circ(cx + Math.sin(swing) * 96, cy + 48 + Math.cos(swing) * 96, 15, 'rgba(0,0,0,0)');
+  // face
+  circ(cx, cy, 78, '#543d20'); circ(cx, cy, 70, '#c9973f'); circ(cx, cy, 62, '#f2e7cb');
+  for (let i = 0; i < 12; i++) {
+    const a = i / 12 * Math.PI * 2;
+    const rx = cx + Math.sin(a) * 50, ry = cy - Math.cos(a) * 50;
+    text(['XII','I','II','III','IIII','V','VI','VII','VIII','IX','X','XI'][i], rx, ry, 13, '#4a3319', 'center', 'bold');
+  }
+  drawHands(cx, cy, 34, 50, G.clockH, G.clockM, '#2a1c08', 6);
+  circ(cx, cy, 6, '#c9973f');
+  text(G.clockSolved ? 'TICKING' : 'STOPPED', cx, cy + 84, 12, G.clockSolved ? '#8fd6a8' : '#d68a8a', 'center', 'bold', 'Arial');
+
+  // gear wall panel
+  fill(596, 330, 368, 212, '#0e2831');
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2.4; ctx.strokeRect(596, 330, 368, 212);
+  text('THE MECHANISM', 780, 350, 15, '#e8b64c', 'center', 'bold', 'Arial');
+  const run = G.clockSolved ? T : 0;
+  const rust = G.oiled ? '#c9973f' : '#7a5a34';
+  gearShape(672, 424, 52, 12, run * 0.7, rust, '#0e2831');
+  gearShape(772, 404, 38, 10, -run * 0.95 + 0.3, G.oiled ? '#e0a83e' : '#8a6132', '#0e2831');
+  if (G.gearPlaced) {
+    gearShape(856, 448, 46, 11, run * 0.8 + 0.15, '#e8b64c', '#0e2831');
+  } else {
+    ctx.strokeStyle = 'rgba(232,182,76,' + (0.5 + 0.35 * Math.sin(T * 3)) + ')';
+    ctx.lineWidth = 3; ctx.setLineDash([7, 6]);
+    ctx.beginPath(); ctx.arc(856, 448, 46, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+    circ(856, 448, 9, '#9aa4ad');
+    text('GEAR MISSING', 856, 512, 13, '#ffd98a', 'center', 'bold', 'Arial');
+  }
+  gearShape(660, 504, 26, 9, -run * 1.2, rust, '#0e2831');
+  gearShape(946, 372, 24, 9, run * 1.1, G.oiled ? '#c9973f' : '#7a5a34', '#0e2831');
+  if (!G.oiled && G.gearPlaced) text('RUSTED — NEEDS OIL', 700, 512, 13, '#d6a86a', 'center', 'bold', 'Arial');
+  if (G.oiled && !G.clockSolved) text('OILED & READY', 700, 512, 13, '#8fd6a8', 'center', 'bold', 'Arial');
+}
+
+function drawVault() {
+  const x = 982, y = 150, w = 196, h = 392;
+  fill(x - 10, y - 14, w + 20, h + 14, '#2c343c');
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2.4; ctx.strokeRect(x - 10, y - 14, w + 20, h + 14);
+  // four bells above the door
+  for (let i = 0; i < 4; i++) {
+    const bx = x + 30 + i * 46, by = y - 44;
+    const lit = G.bellFlash === i;
+    if (lit) { const lg = ctx.createRadialGradient(bx, by, 2, bx, by, 44);
+      lg.addColorStop(0, 'rgba(255,217,138,.85)'); lg.addColorStop(1, 'rgba(255,217,138,0)');
+      ctx.fillStyle = lg; ctx.fillRect(bx - 44, by - 44, 88, 88); }
+    ctx.fillStyle = lit ? '#ffe2a0' : '#b98a3a';
+    ctx.beginPath(); ctx.moveTo(bx - 13, by + 14); ctx.quadraticCurveTo(bx - 11, by - 12, bx, by - 14);
+    ctx.quadraticCurveTo(bx + 11, by - 12, bx + 13, by + 14); ctx.closePath(); ctx.fill();
+    fill(bx - 15, by + 14, 30, 5, lit ? '#fff0c0' : '#8a6132');
+    circ(bx, by + 23, 4, '#5a3d1c');
+    if (G.codeKnown || lit) text(CODE[i], bx, by + 40, 17, lit ? '#ffe2a0' : '#e8b64c', 'center', 'bold', 'Arial');
+  }
+  if (G.vaultOpen) {
+    // open doorway: night sky and freedom
+    const sky = ctx.createLinearGradient(0, y, 0, y + h);
+    sky.addColorStop(0, '#0a1c3a'); sky.addColorStop(1, '#2a4a6b');
+    ctx.fillStyle = sky; ctx.fillRect(x + 6, y + 6, 126, h - 12);
+    circ(x + 84, y + 66, 20, '#f4ecd2'); circ(x + 69, y + 59, 17, '#10294a');
+    ctx.fillStyle = '#dfe9ff';
+    for (let i = 0; i < 18; i++) ctx.fillRect(x + 14 + (i * 41) % 88, y + 18 + (i * 53) % 200, 2, 2);
+    ctx.fillStyle = '#0a1830';
+    ctx.beginPath(); ctx.moveTo(x + 6, y + h - 6); ctx.lineTo(x + 6, y + h - 90);
+    ctx.lineTo(x + 46, y + h - 128); ctx.lineTo(x + 84, y + h - 92); ctx.lineTo(x + 110, y + h - 110);
+    ctx.lineTo(x + 110, y + h - 6); ctx.closePath(); ctx.fill();
+    text('OUT', x + 58, y + 150, 26, '#ffe2a0', 'center', 'bold');
+    // door swung to the side
+    ctx.fillStyle = '#3d4a55';
+    ctx.beginPath(); ctx.moveTo(x + 110, y + 6); ctx.lineTo(x + 168, y + 34);
+    ctx.lineTo(x + 168, y + h - 34); ctx.lineTo(x + 110, y + h - 6); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2; ctx.stroke();
+    gearShape(x + 140, y + 190, 26, 10, 0.4, '#c9973f', '#3d4a55');
+  } else {
+    const dg = ctx.createLinearGradient(x, y, x + w, y + h);
+    dg.addColorStop(0, '#46545f'); dg.addColorStop(0.5, '#33414c'); dg.addColorStop(1, '#26313b');
+    ctx.fillStyle = dg; ctx.fillRect(x + 6, y + 6, 126, h - 12);
+    ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2.4; ctx.strokeRect(x + 16, y + 18, 106, h - 36);
+    ctx.fillStyle = '#c9973f';
+    for (let i = 0; i < 8; i++) { circ(x + 16, y + 30 + i * 48, 4, '#c9973f'); circ(x + 122, y + 30 + i * 48, 4, '#c9973f'); }
+    // wheel
+    const wx = x + 69, wy = y + 196;
+    ctx.strokeStyle = '#e0a83e'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.arc(wx, wy, 40, 0, 7); ctx.stroke();
+    ctx.lineWidth = 5;
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2 + 0.4;
+      ctx.beginPath(); ctx.moveTo(wx, wy);
+      ctx.lineTo(wx + Math.cos(a) * 52, wy + Math.sin(a) * 52); ctx.stroke();
+      circ(wx + Math.cos(a) * 54, wy + Math.sin(a) * 54, 7, '#e0a83e');
+    }
+    circ(wx, wy, 12, '#c9973f'); circ(wx, wy, 5, '#2a1c08');
+    text('VAULT', wx, y + 84, 21, '#e8b64c', 'center', 'bold');
+    text('EST. 1893', wx, y + 110, 12, '#9aa4ad', 'center', '', 'Arial');
+  }
+  // keypad plate beside the door
+  const kx = 1122, ky = 330;
+  rr(kx, ky, 66, 104, 7); ctx.fillStyle = '#1a242e'; ctx.fill();
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2; ctx.stroke();
+  rr(kx + 8, ky + 8, 50, 22, 4); ctx.fillStyle = G.vaultOpen ? '#1d4a2e' : '#0d2a1e'; ctx.fill();
+  text(G.vaultOpen ? 'OPEN' : (G.keypad || '----').padEnd(4, '-'), kx + 33, ky + 20, 15, '#7ee8a8', 'center', 'bold', 'monospace');
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+    rr(kx + 9 + c * 17, ky + 38 + r * 19, 14, 15, 3);
+    ctx.fillStyle = '#2c3a46'; ctx.fill();
+    text(String(r * 3 + c + 1), kx + 16 + c * 17, ky + 46 + r * 19, 11, '#dfe9f5', 'center', 'bold', 'Arial');
+  }
+  circ(kx + 33, ky + 96, 4, G.vaultOpen ? '#5ec97e' : '#e05a4a');
+}
+
+function drawPlant() {
+  fill(52, 540, 46, 40, '#7a3a2a'); fill(48, 534, 54, 10, '#96602e');
+  ctx.strokeStyle = '#2e7a4a'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  for (let i = 0; i < 9; i++) {
+    const a = -Math.PI / 2 + (i - 4) * 0.32;
+    ctx.beginPath(); ctx.moveTo(75, 538);
+    ctx.quadraticCurveTo(75 + Math.cos(a) * 34, 538 + Math.sin(a) * 44,
+      75 + Math.cos(a) * 52, 538 + Math.sin(a) * 66 + 16);
+    ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+}
+function fmtTime(s) {
+  s = Math.max(0, Math.ceil(s));
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+function drawHUD() {
+  fill(0, 0, W, 60, '#0a141e');
+  fill(0, 58, W, 2, '#c9973f');
+  text('\u2699 THE CLOCKMAKER\u2019S VAULT', 22, 30, 25, '#f2d492', 'left', 'bold');
+  const stats = [
+    ['TIME', fmtTime(G.timeLeft), G.timeLeft < 120 ? '#ff9a8a' : '#f2e7cb'],
+    ['MOVES', String(G.moves), '#f2e7cb'],
+    ['HINTS', '\u25c6'.repeat(G.hints) + '\u25c7'.repeat(3 - G.hints), '#e8b64c'],
+    ['SCORE', String(G.score), '#8fd6a8'],
+    ['LOCKS', (G.drawerOpen ? 1 : 0) + (G.clockSolved ? 1 : 0) + (G.vaultOpen ? 1 : 0) + ' / 3', '#f2e7cb'],
+  ];
+  stats.forEach((s, i) => {
+    const x = 560 + i * 128;
+    text(s[0], x, 18, 12, '#8aa4b5', 'left', 'bold', 'Arial');
+    text(s[1], x, 41, 23, s[2], 'left', 'bold', 'Arial');
+  });
+  // objective + message strip
+  fill(0, 662, W, 58, '#0a141e'); fill(0, 662, W, 2, '#c9973f');
+  text('OBJECTIVE', 22, 678, 12, '#8aa4b5', 'left', 'bold', 'Arial');
+  text(objective(), 22, 700, 19, '#ffe2a0', 'left', 'bold');
+  text(G.msg, 640, 691, 16.5, '#dfe9f5', 'left', '', 'Georgia, serif');
+  // hint / restart buttons
+  button(1152, 670, 52, 42, 'HINT', 'hint');
+  button(1212, 670, 52, 42, 'RESET', 'reset');
+}
+const buttons = [];
+function button(x, y, w, h, label, action, big) {
+  buttons.push({ x, y, w, h, action });
+  rr(x, y, w, h, 7);
+  ctx.fillStyle = '#17323e'; ctx.fill();
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2; ctx.stroke();
+  text(label, x + w / 2, y + h / 2 + 1, big ? 21 : 13, '#f2d492', 'center', 'bold', 'Arial');
+}
+function drawInventory() {
+  const y = 596, slot = 76, x0 = 884;
+  rr(x0 - 12, y - 30, slot * 4 + 36, 96, 10);
+  ctx.fillStyle = 'rgba(10,20,30,.88)'; ctx.fill();
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2; ctx.stroke();
+  text('INVENTORY — select an item, then click where to use it', x0, y - 16, 12, '#8aa4b5', 'left', 'bold', 'Arial');
+  for (let i = 0; i < 4; i++) {
+    const x = x0 + i * (slot + 6);
+    rr(x, y, slot, 56, 8);
+    const id = G.inv[i];
+    ctx.fillStyle = id && G.selected === id ? '#3a2f14' : '#12222e'; ctx.fill();
+    ctx.strokeStyle = id && G.selected === id ? '#ffd98a' : '#33505e';
+    ctx.lineWidth = id && G.selected === id ? 3 : 1.6; ctx.stroke();
+    if (id) {
+      drawItemIcon(ITEMS[id].icon, x + slot / 2, y + 22, 0.78);
+      text(ITEMS[id].name, x + slot / 2, y + 47, 12, '#f2e7cb', 'center', 'bold', 'Arial');
+    } else {
+      text('\u00b7', x + slot / 2, y + 28, 20, '#33505e', 'center');
+    }
+  }
+}
+function invAt(x, y) {
+  const slot = 76, x0 = 884, yy = 596;
+  for (let i = 0; i < G.inv.length; i++) {
+    const sx = x0 + i * (slot + 6);
+    if (x >= sx && x <= sx + slot && y >= yy && y <= yy + 56) return G.inv[i];
+  }
+  return null;
+}
+
+function panelFrame(title, sub) {
+  ctx.fillStyle = 'rgba(4,8,14,.72)'; ctx.fillRect(0, 60, W, 602);
+  rr(340, 96, 600, 500, 14);
+  ctx.fillStyle = '#10222d'; ctx.fill();
+  ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 3; ctx.stroke();
+  text(title, 640, 138, 30, '#f2d492', 'center', 'bold');
+  if (sub) text(sub, 640, 168, 16, '#b8cdd9', 'center', '', 'Georgia, serif');
+  button(856, 112, 64, 40, 'CLOSE', 'close');
+}
+function drawPanel() {
+  if (!G.panel) return;
+  if (G.panel === 'clock') {
+    panelFrame('THE GREAT CLOCK', G.clockSolved ? 'It ticks at last, driving the bells.' :
+      'Set the hands to the hour the room remembers. Click the brass buttons.');
+    const cx = 640, cy = 340;
+    circ(cx, cy, 128, '#543d20'); circ(cx, cy, 116, '#c9973f'); circ(cx, cy, 104, '#f2e7cb');
+    for (let i = 0; i < 12; i++) {
+      const a = i / 12 * Math.PI * 2;
+      text(['XII','I','II','III','IIII','V','VI','VII','VIII','IX','X','XI'][i],
+        cx + Math.sin(a) * 84, cy - Math.cos(a) * 84, 19, '#4a3319', 'center', 'bold');
+    }
+    drawHands(cx, cy, 56, 84, G.clockH, G.clockM, '#2a1c08', 9);
+    circ(cx, cy, 9, '#c9973f');
+    text(String(G.clockH) + ':' + String(G.clockM).padStart(2, '0'), cx, 500, 34, '#ffe2a0', 'center', 'bold', 'monospace');
+    button(430, 482, 64, 44, 'H \u2212', 'h-', true);
+    button(506, 482, 64, 44, 'H +', 'h+', true);
+    button(710, 482, 64, 44, 'M \u2212', 'm-', true);
+    button(786, 482, 64, 44, 'M +', 'm+', true);
+    if (!(G.gearPlaced && G.oiled))
+      text('Below, the mechanism is not ready: ' + (!G.gearPlaced ? 'a gear is missing' : 'the gears are rusted') + '.',
+        640, 556, 16, '#d6a86a', 'center', 'bold', 'Arial');
+  } else if (G.panel === 'keypad') {
+    panelFrame('VAULT KEYPAD', G.codeKnown ? 'The bells sang: 4 \u00b7 1 \u00b7 9 \u00b7 3' :
+      'Four digits stand between you and the night air.');
+    rr(520, 196, 240, 56, 8); ctx.fillStyle = '#0d2a1e'; ctx.fill();
+    ctx.strokeStyle = '#33505e'; ctx.lineWidth = 2; ctx.stroke();
+    for (let i = 0; i < 4; i++) {
+      circ(568 + i * 48, 224, 11, i < G.keypad.length ? '#7ee8a8' : '#1d3a2c');
+      if (i < G.keypad.length) text(G.keypad[i], 568 + i * 48, 225, 17, '#06280f', 'center', 'bold', 'Arial');
+    }
+    const keys = ['1','2','3','4','5','6','7','8','9','clear','0','close'];
+    keys.forEach((k, i) => {
+      const x = 520 + (i % 3) * 84, y = 272 + Math.floor(i / 3) * 68;
+      button(x, y, 72, 56, k === 'clear' ? 'CLR' : k === 'close' ? 'EXIT' : k, k, true);
+    });
+  } else if (G.panel === 'blueprint') {
+    panelFrame('TORN BLUEPRINT', 'The clockmaker\u2019s own hand, faded but legible.');
+    rr(430, 196, 420, 320, 6); ctx.fillStyle = '#1d4e6b'; ctx.fill();
+    ctx.strokeStyle = '#bfe3f5'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = 'rgba(191,227,245,.85)';
+    ctx.beginPath(); ctx.arc(540, 300, 62, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(540, 300, 44, 0, 7); ctx.stroke();
+    drawHands(540, 300, 30, 42, TARGET.h, TARGET.m, '#bfe3f5', 4);
+    gearShape(700, 268, 44, 10, 0.3, 'rgba(191,227,245,.0)', 'rgba(0,0,0,0)');
+    ctx.strokeStyle = 'rgba(191,227,245,.85)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(700, 268, 44, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(700, 268, 18, 0, 7); ctx.stroke();
+    for (let i = 0; i < 8; i++) {
+      const a = i / 8 * Math.PI * 2;
+      ctx.beginPath(); ctx.moveTo(700 + Math.cos(a) * 36, 268 + Math.sin(a) * 36);
+      ctx.lineTo(700 + Math.cos(a) * 52, 268 + Math.sin(a) * 52); ctx.stroke();
+    }
+    text('\u201cWhen the great clock strikes the painted hour,', 640, 404, 19, '#eaf6ff', 'center', 'italic');
+    text('the four bells sing the vault\u2019s number.\u201d', 640, 432, 19, '#eaf6ff', 'center', 'italic');
+    text('Oil the teeth. Seat the gear. Then set the hands.', 640, 472, 16, '#bfe3f5', 'center', '', 'Arial');
+  } else if (G.panel === 'painting') {
+    panelFrame('THE PAINTING', 'A clock tower over the harbour at dawn. Its face has never moved.');
+    const x = 470, y = 196, w = 340, h = 300;
+    fill(x - 10, y - 10, w + 20, h + 20, '#6b4a24'); fill(x - 5, y - 5, w + 10, h + 10, '#c9973f');
+    const sky = ctx.createLinearGradient(0, y, 0, y + h);
+    sky.addColorStop(0, '#f2c98a'); sky.addColorStop(0.55, '#e88a5e'); sky.addColorStop(1, '#7a4a6b');
+    ctx.fillStyle = sky; ctx.fillRect(x, y, w, h);
+    circ(x + 272, y + 62, 30, '#fff3d0');
+    ctx.fillStyle = '#3a2a4a'; ctx.fillRect(x, y + h - 52, w, 52);
+    fill(x + 128, y + 84, 84, h - 84, '#4a3350');
+    ctx.fillStyle = '#2c1e38';
+    ctx.beginPath(); ctx.moveTo(x + 116, y + 88); ctx.lineTo(x + 170, y + 22); ctx.lineTo(x + 224, y + 88); ctx.closePath(); ctx.fill();
+    circ(x + 170, y + 140, 40, '#f7efda');
+    ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(x + 170, y + 140, 40, 0, 7); ctx.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = i / 12 * Math.PI * 2;
+      circ(x + 170 + Math.sin(a) * 31, y + 140 - Math.cos(a) * 31, 2.6, '#4a3319');
+    }
+    drawHands(x + 170, y + 140, 22, 32, TARGET.h, TARGET.m, '#2a1c08', 5);
+    text('The painted hands read 7:25.', 640, 552, 20, '#ffe2a0', 'center', 'bold');
+  } else if (G.panel === 'book') {
+    panelFrame('THE HOLLOW BOOK', '\u201cOn Escaping One\u2019s Own Workshop\u201d \u2014 the middle is carved out.');
+    rr(470, 220, 340, 230, 8); ctx.fillStyle = '#8a2a2a'; ctx.fill();
+    ctx.strokeStyle = '#e8b64c'; ctx.lineWidth = 3; ctx.stroke();
+    rr(500, 248, 280, 174, 6); ctx.fillStyle = '#120a04'; ctx.fill();
+    gearShape(640, 335, 62, 11, 0.4, '#e8b64c', '#120a04');
+    text('A heavy Brass Gear rested inside. It is yours now.', 640, 500, 19, '#ffe2a0', 'center', 'bold');
+  }
+}
+
+function drawEnd() {
+  ctx.fillStyle = 'rgba(4,8,14,.78)'; ctx.fillRect(0, 60, W, 602);
+  if (G.state === 'win') {
+    text('\u2605 ESCAPED \u2605', 640, 210, 64, '#ffe2a0', 'center', 'bold');
+    text('Out of the Clockmaker\u2019s Vault with ' + fmtTime(G.timeLeft) + ' to spare.', 640, 272, 24, '#dfe9f5', 'center');
+    const rows = [
+      ['Time remaining', fmtTime(G.timeLeft)],
+      ['Moves', String(G.moves)],
+      ['Hints used', String(3 - G.hints)],
+      ['Locks opened', '3 / 3'],
+      ['FINAL SCORE', String(G.score)],
+    ];
+    rows.forEach((r, i) => {
+      const y = 336 + i * 46;
+      text(r[0], 500, y, 21, '#8aa4b5', 'left', 'bold', 'Arial');
+      text(r[1], 780, y, 24, i === 4 ? '#8fd6a8' : '#f2e7cb', 'right', 'bold', 'Arial');
+    });
+    for (let i = 0; i < 40; i++) { // sparks
+      const a = i / 40 * Math.PI * 2, d = 120 + (T * 60 + i * 37) % 260;
+      circ(640 + Math.cos(a) * d, 300 + Math.sin(a) * d * 0.55, 3, i % 2 ? '#e8b64c' : '#7ee8a8');
+    }
+  } else {
+    text('THE CLOCK STRIKES TWELVE', 640, 240, 48, '#ff9a8a', 'center', 'bold');
+    text('The workshop keeps its secret tonight. The locks reset\u2026', 640, 300, 23, '#dfe9f5', 'center');
+    text('Score: ' + G.score + '   Moves: ' + G.moves, 640, 360, 22, '#f2e7cb', 'center', 'bold', 'Arial');
+  }
+  button(560, 592, 160, 52, 'PLAY AGAIN', 'reset', true);
+}
+
+function draw() {
+  buttons.length = 0;
+  ctx.save();
+  if (G.shake > 0) ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+  drawRoom();
+  // hover highlight + label
+  if (G.state === 'play' && !G.panel && G.hover) {
+    const s = G.hover;
+    ctx.strokeStyle = 'rgba(255,217,138,.85)'; ctx.lineWidth = 2.4; ctx.setLineDash([8, 6]);
+    rr(s.x, s.y, s.w, s.h, 10); ctx.stroke(); ctx.setLineDash([]);
+    const label = s.label + (G.selected ? '  \u2190 use ' + ITEMS[G.selected].name : '');
+    ctx.font = 'bold 16px Arial';
+    const tw = ctx.measureText(label).width + 24;
+    rr(Math.min(s.x, W - tw - 8), Math.max(66, s.y - 36), tw, 28, 7);
+    ctx.fillStyle = 'rgba(10,20,30,.92)'; ctx.fill();
+    ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 1.6; ctx.stroke();
+    text(label, Math.min(s.x, W - tw - 8) + 12, Math.max(66, s.y - 36) + 15, 16, '#ffe2a0', 'left', 'bold', 'Arial');
+  }
+  drawInventory();
+  drawHUD();
+  drawPanel();
+  if (G.state !== 'play') drawEnd();
+  // vignette
+  const v = ctx.createRadialGradient(640, 360, 420, 640, 360, 820);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.42)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; T += dt;
+  if (G.state === 'play') {
+    G.timeLeft -= dt;
+    if (G.timeLeft <= 0) { G.timeLeft = 0; G.state = 'lose'; G.panel = null; }
+    if (G.clockSolved && !G.codeKnown) {
+      G.bellT += dt;
+      const idx = Math.floor(G.bellT / 0.85);
+      G.bellFlash = idx < 4 ? idx : -1;
+      if (G.bellT > 4.2) {
+        G.codeKnown = true; G.bellFlash = -1;
+        say('The bells sang 4 \u00b7 1 \u00b7 9 \u00b7 3. That must be the vault number.');
+      }
+    }
+  }
+  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 26);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function canvasPos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+cv.addEventListener('mousemove', e => {
+  const p = canvasPos(e);
+  G.hover = (!G.panel && G.state === 'play') ? spotAt(p.x, p.y) : null;
+});
+cv.addEventListener('click', e => {
+  const p = canvasPos(e);
+  for (let i = buttons.length - 1; i >= 0; i--) {
+    const b = buttons[i];
+    if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
+      if (b.action === 'hint') useHint();
+      else if (b.action === 'reset') { reset(); say('Midnight again. The vault door is sealed\u2026'); }
+      else panelAct(b.action);
+      return;
+    }
+  }
+  if (G.state !== 'play' || G.panel) return;
+  const item = invAt(p.x, p.y);
+  if (item) {
+    if (item === 'blueprint') { G.panel = 'blueprint'; return; }
+    G.selected = G.selected === item ? null : item;
+    say(G.selected ? ITEMS[item].name + ' selected. Click where to use it.' : 'Put away.');
+    return;
+  }
+  const s = spotAt(p.x, p.y);
+  if (s) act(s.id);
+});
+window.addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') useHint();
+  else if (e.key === 'r' || e.key === 'R') reset();
+  else if (e.key === 'Escape') G.panel = null;
+  else if (G.panel === 'keypad' && /^[0-9]$/.test(e.key)) panelAct(e.key);
+  else if (G.panel === 'clock' && e.key === 'ArrowUp') panelAct('m+');
+  else if (G.panel === 'clock' && e.key === 'ArrowDown') panelAct('m-');
+});
+
+/* Screenshot states (?shot=...) and a scripted playtest hook. */
+const shot = new URLSearchParams(location.search).get('shot');
+function giveAll() { ['key', 'oil', 'blueprint', 'gear'].forEach(give); }
+if (shot === 'start') {
+  G.timeLeft = 11 * 60 + 42; G.moves = 3;
+  say('Midnight. The vault door is sealed and the great clock has stopped. Find a way out.');
+} else if (shot === 'play') {
+  giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
+  G.bookOpen = G.gearTaken = true; G.gearPlaced = true; G.selected = 'oil';
+  G.timeLeft = 9 * 60 + 17; G.moves = 14; G.score = 1140;
+  G.hover = SPOTS.find(s => s.id === 'gears');
+  say('The brass gear seats onto the empty axle. Now the rusted teeth need oil.');
+} else if (shot === 'clock') {
+  giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
+  G.bookOpen = G.gearTaken = G.gearPlaced = G.oiled = true;
+  G.clockH = 7; G.clockM = 20; G.panel = 'clock';
+  G.timeLeft = 7 * 60 + 48; G.moves = 23; G.score = 1260;
+  say('The painting showed 7:25. Five more minutes on the minute hand\u2026');
+} else if (shot === 'keypad') {
+  giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
+  G.bookOpen = G.gearTaken = G.gearPlaced = G.oiled = true;
+  G.clockH = 7; G.clockM = 25; G.clockSolved = true; G.codeKnown = true;
+  G.keypad = '419'; G.panel = 'keypad';
+  G.timeLeft = 6 * 60 + 31; G.moves = 28; G.score = 1420;
+  say('The bells sang 4 \u00b7 1 \u00b7 9 \u00b7 3. One digit to go.');
+} else if (shot === 'end') {
+  giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
+  G.bookOpen = G.gearTaken = G.gearPlaced = G.oiled = true;
+  G.clockH = 7; G.clockM = 25; G.clockSolved = true; G.codeKnown = true;
+  G.vaultOpen = true; G.escaped = true; G.state = 'win';
+  G.timeLeft = 6 * 60 + 5; G.moves = 31; G.hints = 2; G.score = 1735;
+  say('Cold night air. You are out!');
+}
+window.__vault = { G, reset, act, panelAct, useHint, give };
+</script>
+</body>
+</html>
