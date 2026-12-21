@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Clockmaker's Vault — an escape room</title>
+<title>The Clockmaker's Vault — 5 locks, 6 tools, 1 cat</title>
 <style>
   html,body{margin:0;padding:0;background:#060b14;height:100%;overflow:hidden}
   #wrap{display:flex;align-items:center;justify-content:center;height:100%}
@@ -16,10 +16,10 @@
 'use strict';
 /* The Clockmaker's Vault — a point-and-click escape room in one frame.
    Locked in a brass-and-teal clockmaker's workshop at midnight, you must
-   open three locks: a padlocked drawer, a rusted gear mechanism driven by
-   the great wall clock, and the vault door's keypad. A clue hides in plain
-   sight in the painting. Mouse to explore and use items; H = hint,
-   R = restart, digits type on the keypad, Esc closes a close-up. */
+   open FIVE locks: a padlocked drawer, a book-order secret shelf, a star
+   astrolabe seal, the great clock's gear mechanism, and the vault keypad.
+   Six tools, seven clues, one sleeping cat. Mouse to explore and use
+   items; H = hint, R = restart, digits type on the keypad, Esc closes. */
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const W = 1280, H = 720;
 const CODE = '4193';            // sung by the bells once the clock is right
@@ -29,11 +29,13 @@ const G = {};
 function reset() {
   Object.assign(G, {
     state: 'play',            // play | win | lose
-    panel: null,              // null | clock | keypad | blueprint | painting | book
+    panel: null,              // null | clock | keypad | blueprint | painting | book | books | astro
     timeLeft: 12 * 60, moves: 0, hints: 3, score: 1000,
     inv: [], selected: null,
     rugLifted: false, keyTaken: false, drawerOpen: false, drawerLooted: false,
     bookOpen: false, gearTaken: false, gearPlaced: false, oiled: false,
+    bookSeq: [], booksSolved: false, astro: [3, 5, 2], astroSolved: false,
+    catPetted: false,
     clockH: 12, clockM: 0, clockSolved: false, codeKnown: false,
     keypad: '', vaultOpen: false, escaped: false,
     msg: 'Midnight. The vault door is sealed and the great clock has stopped. Find a way out.',
@@ -48,6 +50,8 @@ const ITEMS = {
   oil:       { name: 'Oil Can',     icon: 'oil' },
   blueprint: { name: 'Blueprint',   icon: 'blueprint' },
   gear:      { name: 'Brass Gear',  icon: 'gear' },
+  crank:     { name: 'Crank',       icon: 'crank' },
+  lens:      { name: 'Star Lens',   icon: 'lens' },
 };
 function say(t) { G.msg = t; G.msgT = 0; }
 function give(id) { if (!G.inv.includes(id)) G.inv.push(id); }
@@ -56,9 +60,12 @@ function objective() {
   if (G.vaultOpen) return 'The vault door stands open — step through!';
   if (G.codeKnown) return 'Enter the bells\u2019 number on the vault keypad.';
   if (G.clockSolved) return 'Listen to the bells\u2026';
-  if (G.gearPlaced && G.oiled) return 'Set the great clock to the hour in the painting.';
+  if (G.gearPlaced && G.oiled && G.astroSolved) return 'Set the great clock to the hour in the painting.';
+  if (G.gearPlaced && G.oiled) return 'Break the astrolabe seal on the workbench (Star Lens).';
+  if (G.booksSolved && !G.gearPlaced) return 'Seat the gear and oil the mechanism under the clock.';
   if (G.gearPlaced) return 'The placed gear is rusted stiff. Oil the mechanism.';
   if (G.oiled) return 'A gear is missing from the mechanism. Find one.';
+  if (G.drawerLooted && !G.booksSolved) return 'Press the five glyph books in the plaque\u2019s order.';
   if (G.drawerLooted) return 'Repair the gear mechanism under the great clock.';
   if (G.drawerOpen) return 'Search the open drawer.';
   if (G.keyTaken) return 'Unlock the padlocked workbench drawer.';
@@ -68,7 +75,8 @@ const HINTS = [
   () => !G.keyTaken ? 'Lift the corner of the rug by the workbench.' : null,
   () => !G.drawerOpen ? 'Select the Brass Key in your inventory, then click the drawer padlock.' : null,
   () => !G.drawerLooted ? 'Take everything from the drawer: the oil can and the blueprint.' : null,
-  () => !G.gearTaken ? 'A thick book on the shelf is hollow. Click the bookshelf.' : null,
+  () => !G.booksSolved ? 'Five glyph books guard the shelf. The plaque gives their order: Moon, Star, Gear, Tower, Sun.' : null,
+  () => !G.astroSolved && G.gearPlaced && G.oiled ? 'Click the astrolabe with the Star Lens in hand; turn each ring until Sun, Moon and Star sit under the marker.' : null,
   () => !G.gearPlaced ? 'Select the Brass Gear, then click the empty axle on the gear wall.' : null,
   () => !G.oiled ? 'Select the Oil Can, then click the rusted gears.' : null,
   () => !G.clockSolved ? 'The painting shows a clock tower at 7:25. Click the great clock and set its hands.' : null,
@@ -95,6 +103,8 @@ const SPOTS = [
   { id: 'vault',    x: 982, y: 150, w: 132, h: 360, label: 'Vault door' },
   { id: 'window',   x: 120, y: 110, w: 170, h: 220, label: 'Window' },
   { id: 'plant',    x: 40,  y: 470, w: 70,  h: 130, label: 'Plant' },
+  { id: 'astro',    x: 338, y: 318, w: 72,  h: 88,  label: 'Star astrolabe' },
+  { id: 'cat',      x: 648, y: 578, w: 110, h: 58,  label: 'Miso the cat' },
 ];
 function spotAt(x, y) {
   for (let i = SPOTS.length - 1; i >= 0; i--) {
@@ -120,17 +130,16 @@ function act(id) {
         say('The brass key turns with a click. The drawer slides open.');
       } else { G.shake = 6; say('Padlocked. The lock is small and brass \u2014 it wants a small brass key.'); }
     } else if (!G.drawerLooted) {
-      G.drawerLooted = true; give('oil'); give('blueprint'); G.score += 60;
-      say('Inside: an Oil Can and a torn Blueprint. Both taken. Click the blueprint below to read it.');
+      G.drawerLooted = true; give('oil'); give('blueprint'); give('crank'); G.score += 60;
+      say('Inside: an Oil Can, a torn Blueprint and a heavy Vault Crank. All taken.');
     } else say('The drawer is empty but for wood shavings.');
   } else if (id === 'bench') {
     say('Screwdrivers, springs and a dismantled pocket watch. Nothing that opens a vault.');
   } else if (id === 'shelf') {
-    if (!G.gearTaken) {
-      G.bookOpen = true; G.gearTaken = true; give('gear'); G.score += 60;
-      G.panel = 'book';
-      say('One book is hollow \u2014 inside rests a heavy Brass Gear. Taken.');
-    } else say('Clockmaking manuals, all annotated in a careful hand.');
+    if (!G.booksSolved) {
+      G.panel = 'books';
+      say('Five glyph books stand proud of the shelf. A brass plaque is carved beneath them.');
+    } else say('The secret shelf stands open. Clockmaking manuals, all annotated in a careful hand.');
   } else if (id === 'painting') {
     G.panel = 'painting';
     say('A clock tower over a harbour at dawn. Look closely at its face\u2026');
@@ -161,6 +170,14 @@ function act(id) {
     } else { G.shake = 6; say('A riveted vault door. Its wheel will not budge while the keypad lock holds.'); }
   } else if (id === 'window') {
     say('Bars, moonlight, and the harbour far below. No way out here.');
+  } else if (id === 'astro') {
+    if (G.astroSolved) say('Sun, Moon and Star aligned. The seal over the bells is broken.');
+    else if (!G.inv.includes('lens')) say('A brass astrolabe, its star chart too fine to read bare-eyed. It wants a lens.');
+    else { G.panel = 'astro'; say('Through the Star Lens the rings are legible. Turn each ring under the marker.'); }
+  } else if (id === 'cat') {
+    if (!G.catPetted) { G.catPetted = true; G.score += 25;
+      say('Miso the cat purrs, stretches one paw toward the bookshelf, and sleeps on. (+25)');
+    } else say('Miso is dreaming of bells. Best not disturb her again.');
   } else if (id === 'plant') {
     say('A fern, thriving on neglect and lamplight.');
   }
@@ -176,12 +193,38 @@ function panelAct(action) {
     if (action === 'm-') G.clockM = (G.clockM + 55) % 60;
     if (action === 'm+') G.clockM = (G.clockM + 5) % 60;
     if (G.clockH === TARGET.h && G.clockM === TARGET.m && !G.clockSolved) {
-      if (G.gearPlaced && G.oiled) {
+      if (G.gearPlaced && G.oiled && G.astroSolved) {
         G.clockSolved = true; G.score += 150; G.bellT = 0; G.panel = null;
         say('The hands settle at 7:25. Deep in the wall, gears engage \u2014 the bells begin to sing\u2026');
       } else {
-        say('7:25 \u2014 the painted hour. But the mechanism below cannot turn yet.');
+        say('7:25 \u2014 the painted hour. But ' + (!G.gearPlaced ? 'a gear is missing below.' :
+          !G.oiled ? 'the gears below are rusted stiff.' : 'the astrolabe seal still holds the bells.'));
       }
+    }
+  } else if (G.panel === 'books') {
+    const order = [1, 3, 0, 4, 2]; // Moon, Star, Gear, Tower, Sun
+    const idx = Number(action.slice(4));
+    if (action.startsWith('book') && !G.booksSolved) {
+      if (idx === order[G.bookSeq.length]) {
+        G.bookSeq.push(idx); G.score += 20;
+        if (G.bookSeq.length === 5) {
+          G.booksSolved = true; G.bookOpen = true; G.gearTaken = true;
+          give('gear'); give('lens'); G.score += 120; G.panel = 'book';
+          say('The fifth book clicks \u2014 a secret shelf swings open: a Brass Gear and a Star Lens!');
+        } else say('A soft click. ' + G.bookSeq.length + ' of 5 books in order.');
+      } else {
+        G.bookSeq = []; G.shake = 6; G.score = Math.max(0, G.score - 15);
+        say('A dull thunk. The books slide back \u2014 start the order again.');
+      }
+    }
+  } else if (G.panel === 'astro') {
+    if (action.startsWith('ring') && !G.astroSolved) {
+      const r = Number(action.slice(4));
+      G.astro[r] = (G.astro[r] + 1) % 8; G.score = Math.max(0, G.score - 1);
+      if (G.astro.every(v => v === 0)) {
+        G.astroSolved = true; G.score += 150; G.panel = null;
+        say('Sun, Moon and Star lock under the marker \u2014 somewhere above, the bell seal breaks!');
+      } else say('The ring turns with a tick. ' + G.astro.filter(v => v === 0).length + ' of 3 aligned.');
     }
   } else if (G.panel === 'keypad') {
     if (action === 'clear') G.keypad = '';
@@ -255,6 +298,16 @@ function drawItemIcon(icon, x, y, s) {
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(5, -8 + i * 8); ctx.lineTo(16, -8 + i * 8); ctx.stroke(); }
   } else if (icon === 'gear') {
     gearShape(0, 0, 19, 9, 0.4, '#e0a83e', '#17323e');
+  } else if (icon === 'crank') {
+    ctx.strokeStyle = '#c9d4dc'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-20, 14); ctx.lineTo(2, 14); ctx.lineTo(2, -8); ctx.lineTo(20, -8); ctx.stroke();
+    ctx.lineCap = 'butt'; circ(-20, 14, 7, '#e8b64c'); circ(20, -8, 6, '#7a2c42');
+  } else if (icon === 'lens') {
+    circ(0, -4, 15, 'rgba(150,220,255,.35)');
+    ctx.strokeStyle = '#e8b64c'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, -4, 15, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(10, 8); ctx.lineTo(22, 20); ctx.stroke();
+    text('\u2605', 0, -4, 15, '#ffe2a0', 'center', 'bold', 'Arial');
   }
   ctx.restore();
 }
@@ -303,7 +356,7 @@ function drawRoom() {
   ctx.restore();
 
   drawWindow(); drawBench(); drawShelf(); drawPainting();
-  drawClockAndGears(); drawVault(); drawPlant();
+  drawClockAndGears(); drawVault(); drawPlant(); drawAstrolabe(); drawCat();
   // hanging lamps
   for (const lx of [330, 640, 950]) {
     ctx.strokeStyle = '#0a0f14'; ctx.lineWidth = 3;
@@ -581,6 +634,56 @@ function drawVault() {
   circ(kx + 33, ky + 96, 4, G.vaultOpen ? '#5ec97e' : '#e05a4a');
 }
 
+function drawAstrolabe() {
+  const cx = 374, cy = 356;
+  const glow = G.astroSolved ? 'rgba(126,232,168,.5)' :
+    (G.inv.includes('lens') ? 'rgba(255,217,138,' + (0.35 + 0.25 * Math.sin(T * 3)) + ')' : 'rgba(255,217,138,.14)');
+  const lg = ctx.createRadialGradient(cx, cy, 4, cx, cy, 58);
+  lg.addColorStop(0, glow); lg.addColorStop(1, 'rgba(255,217,138,0)');
+  ctx.fillStyle = lg; ctx.fillRect(cx - 58, cy - 58, 116, 116);
+  ctx.strokeStyle = '#543d20'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(cx, cy + 18); ctx.lineTo(cx - 16, 404); ctx.moveTo(cx, cy + 18); ctx.lineTo(cx + 16, 404); ctx.stroke();
+  [30, 22, 14].forEach((r, i) => {
+    ctx.strokeStyle = ['#e8b64c', '#b8cdd9', '#e0a83e'][i]; ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
+    const a = -Math.PI / 2 + G.astro[i] * Math.PI / 4 + (G.astroSolved ? Math.sin(T * 2) * 0.03 : 0);
+    circ(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 5.5, i === 1 ? '#dfe9ff' : '#ffe2a0');
+  });
+  circ(cx, cy, 6, '#c9973f');
+  text(G.astroSolved ? '\u2600 \u263e \u2605' : 'ASTROLABE', cx, cy + 46, 11,
+    G.astroSolved ? '#8fd6a8' : '#e8b64c', 'center', 'bold', 'Arial');
+  // telescope by the window
+  ctx.save(); ctx.translate(262, 352); ctx.rotate(-0.62);
+  fill(-8, -58, 17, 66, '#7a4a21'); fill(-10, -66, 21, 12, '#c9973f'); fill(-6, 4, 13, 14, '#543d20');
+  ctx.restore();
+  ctx.strokeStyle = '#3a2a18'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(262, 356); ctx.lineTo(238, 404); ctx.moveTo(262, 356); ctx.lineTo(288, 404); ctx.stroke();
+}
+function drawCat() {
+  const x = 702, y = 612, br = Math.sin(T * 1.6) * 1.6; // breathing
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  ctx.beginPath(); ctx.ellipse(x, y + 22, 56, 10, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#2c3440';
+  ctx.beginPath(); ctx.ellipse(x, y + 6 - br * 0.4, 48, 24 + br, 0, 0, 7); ctx.fill(); // curled body
+  circ(x - 38, y - 4, 19, '#333d4a'); // head
+  ctx.fillStyle = '#333d4a';
+  [[-50, -18], [-30, -20]].forEach(e => {
+    ctx.beginPath(); ctx.moveTo(x + e[0], y + e[1] + 8); ctx.lineTo(x + e[0] + 5, y + e[1] - 6);
+    ctx.lineTo(x + e[0] + 12, y + e[1] + 8); ctx.closePath(); ctx.fill();
+  });
+  ctx.strokeStyle = '#8aa4b5'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(x - 44, y - 6, 5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke(); // closed eye
+  ctx.beginPath(); ctx.arc(x - 30, y - 6, 5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  ctx.lineCap = 'butt';
+  ctx.strokeStyle = '#2c3440'; ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.arc(x + 26, y + 10, 26, -0.4, 1.9 + Math.sin(T * 1.1) * 0.14); ctx.stroke(); // tail
+  ctx.strokeStyle = '#e8b64c'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(x - 34, y + 8, 13, 0.2, 2.4); ctx.stroke(); // collar
+  circ(x - 24, y + 18, 4, '#ffe2a0');
+  text('z', x - 48, y - 34 - (T * 9) % 16, 15, 'rgba(184,205,217,.8)', 'center', 'bold', 'Arial');
+  text('Z', x - 60, y - 52 - (T * 9) % 16, 20, 'rgba(184,205,217,.55)', 'center', 'bold', 'Arial');
+  text('MISO', x + 6, y + 34, 10, 'rgba(232,182,76,.75)', 'center', 'bold', 'Arial');
+}
 function drawPlant() {
   fill(52, 540, 46, 40, '#7a3a2a'); fill(48, 534, 54, 10, '#96602e');
   ctx.strokeStyle = '#2e7a4a'; ctx.lineWidth = 4; ctx.lineCap = 'round';
@@ -606,7 +709,7 @@ function drawHUD() {
     ['MOVES', String(G.moves), '#f2e7cb'],
     ['HINTS', '\u25c6'.repeat(G.hints) + '\u25c7'.repeat(3 - G.hints), '#e8b64c'],
     ['SCORE', String(G.score), '#8fd6a8'],
-    ['LOCKS', (G.drawerOpen ? 1 : 0) + (G.clockSolved ? 1 : 0) + (G.vaultOpen ? 1 : 0) + ' / 3', '#f2e7cb'],
+    ['LOCKS', ((G.drawerOpen ? 1 : 0) + (G.booksSolved ? 1 : 0) + (G.astroSolved ? 1 : 0) + (G.clockSolved ? 1 : 0) + (G.vaultOpen ? 1 : 0)) + ' / 5', '#f2e7cb'],
   ];
   stats.forEach((s, i) => {
     const x = 560 + i * 128;
@@ -631,30 +734,30 @@ function button(x, y, w, h, label, action, big) {
   text(label, x + w / 2, y + h / 2 + 1, big ? 21 : 13, '#f2d492', 'center', 'bold', 'Arial');
 }
 function drawInventory() {
-  const y = 596, slot = 76, x0 = 884;
-  rr(x0 - 12, y - 30, slot * 4 + 36, 96, 10);
+  const y = 596, slot = 60, x0 = 872;
+  rr(x0 - 12, y - 30, slot * 6 + 42, 96, 10);
   ctx.fillStyle = 'rgba(10,20,30,.88)'; ctx.fill();
   ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2; ctx.stroke();
   text('INVENTORY — select an item, then click where to use it', x0, y - 16, 12, '#8aa4b5', 'left', 'bold', 'Arial');
-  for (let i = 0; i < 4; i++) {
-    const x = x0 + i * (slot + 6);
+  for (let i = 0; i < 6; i++) {
+    const x = x0 + i * (slot + 5);
     rr(x, y, slot, 56, 8);
     const id = G.inv[i];
     ctx.fillStyle = id && G.selected === id ? '#3a2f14' : '#12222e'; ctx.fill();
     ctx.strokeStyle = id && G.selected === id ? '#ffd98a' : '#33505e';
     ctx.lineWidth = id && G.selected === id ? 3 : 1.6; ctx.stroke();
     if (id) {
-      drawItemIcon(ITEMS[id].icon, x + slot / 2, y + 22, 0.78);
-      text(ITEMS[id].name, x + slot / 2, y + 47, 12, '#f2e7cb', 'center', 'bold', 'Arial');
+      drawItemIcon(ITEMS[id].icon, x + slot / 2, y + 21, 0.66);
+      text(ITEMS[id].name, x + slot / 2, y + 47, 10.5, '#f2e7cb', 'center', 'bold', 'Arial');
     } else {
       text('\u00b7', x + slot / 2, y + 28, 20, '#33505e', 'center');
     }
   }
 }
 function invAt(x, y) {
-  const slot = 76, x0 = 884, yy = 596;
+  const slot = 60, x0 = 872, yy = 596;
   for (let i = 0; i < G.inv.length; i++) {
-    const sx = x0 + i * (slot + 6);
+    const sx = x0 + i * (slot + 5);
     if (x >= sx && x <= sx + slot && y >= yy && y <= yy + 56) return G.inv[i];
   }
   return null;
@@ -688,8 +791,8 @@ function drawPanel() {
     button(506, 482, 64, 44, 'H +', 'h+', true);
     button(710, 482, 64, 44, 'M \u2212', 'm-', true);
     button(786, 482, 64, 44, 'M +', 'm+', true);
-    if (!(G.gearPlaced && G.oiled))
-      text('Below, the mechanism is not ready: ' + (!G.gearPlaced ? 'a gear is missing' : 'the gears are rusted') + '.',
+    if (!(G.gearPlaced && G.oiled && G.astroSolved))
+      text('Not ready: ' + (!G.gearPlaced ? 'a gear is missing below' : !G.oiled ? 'the gears below are rusted' : 'the astrolabe seal holds the bells') + '.',
         640, 556, 16, '#d6a86a', 'center', 'bold', 'Arial');
   } else if (G.panel === 'keypad') {
     panelFrame('VAULT KEYPAD', G.codeKnown ? 'The bells sang: 4 \u00b7 1 \u00b7 9 \u00b7 3' :
@@ -724,7 +827,7 @@ function drawPanel() {
     }
     text('\u201cWhen the great clock strikes the painted hour,', 640, 404, 19, '#eaf6ff', 'center', 'italic');
     text('the four bells sing the vault\u2019s number.\u201d', 640, 432, 19, '#eaf6ff', 'center', 'italic');
-    text('Oil the teeth. Seat the gear. Then set the hands.', 640, 472, 16, '#bfe3f5', 'center', '', 'Arial');
+    text('Oil the teeth. Seat the gear. Align the stars. Then set the hands.', 640, 472, 16, '#bfe3f5', 'center', '', 'Arial');
   } else if (G.panel === 'painting') {
     panelFrame('THE PAINTING', 'A clock tower over the harbour at dawn. Its face has never moved.');
     const x = 470, y = 196, w = 340, h = 300;
@@ -746,13 +849,60 @@ function drawPanel() {
     }
     drawHands(x + 170, y + 140, 22, 32, TARGET.h, TARGET.m, '#2a1c08', 5);
     text('The painted hands read 7:25.', 640, 552, 20, '#ffe2a0', 'center', 'bold');
+  } else if (G.panel === 'books') {
+    panelFrame('THE GLYPH BOOKS', 'Five books stand proud. Press them in the plaque\u2019s order.');
+    const books = [
+      ['\u2699', 'GEAR', '#2e5e4a'], ['\u263e', 'MOON', '#2a4a7a'], ['\u2600', 'SUN', '#8a3a2a'],
+      ['\u2605', 'STAR', '#5e3a6b'], ['\u265c', 'TOWER', '#7a2c42']];
+    books.forEach((b, i) => {
+      const x = 412 + i * 94, done = G.bookSeq.includes(i);
+      rr(x, 224, 80, 232, 7); ctx.fillStyle = b[2]; ctx.fill();
+      ctx.strokeStyle = done ? '#7ee8a8' : '#e8b64c'; ctx.lineWidth = done ? 4 : 2.4; ctx.stroke();
+      fill(x, 244, 80, 5, 'rgba(232,182,76,.8)'); fill(x, 428, 80, 5, 'rgba(232,182,76,.8)');
+      text(b[0], x + 40, 318, 52, done ? '#7ee8a8' : '#ffe2a0', 'center', 'bold', 'Arial');
+      text(b[1], x + 40, 392, 15, '#f2e7cb', 'center', 'bold', 'Arial');
+      if (done) text('\u2713', x + 40, 262, 24, '#7ee8a8', 'center', 'bold', 'Arial');
+      buttons.push({ x, y: 224, w: 80, h: 232, action: 'book' + i });
+    });
+    rr(440, 482, 400, 52, 8); ctx.fillStyle = '#17323e'; ctx.fill();
+    ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 2; ctx.stroke();
+    text('\u201cFirst the Moon, then the Star, the Gear, the Tower, last the Sun.\u201d', 640, 508, 16.5, '#ffe2a0', 'center', 'italic');
+    for (let i = 0; i < 5; i++)
+      circ(592 + i * 24, 562, 7, i < G.bookSeq.length ? '#7ee8a8' : '#33505e');
+  } else if (G.panel === 'astro') {
+    panelFrame('THE STAR ASTROLABE', 'Turn each ring until its sign sits under the brass marker.');
+    const cx = 640, cy = 372;
+    const lg = ctx.createRadialGradient(cx, cy, 10, cx, cy, 190);
+    lg.addColorStop(0, 'rgba(40,80,120,.55)'); lg.addColorStop(1, 'rgba(40,80,120,0)');
+    ctx.fillStyle = lg; ctx.fillRect(cx - 200, cy - 200, 400, 400);
+    for (let i = 0; i < 40; i++)
+      ctx.fillRect(cx - 180 + (i * 67) % 360, cy - 180 + (i * 89) % 360, 2, 2);
+    const signs = [['\u2600', 'SUN', '#e8b64c'], ['\u263e', 'MOON', '#b8cdd9'], ['\u2605', 'STAR', '#ffe2a0']];
+    [150, 112, 74].forEach((r, i) => {
+      ctx.strokeStyle = signs[i][2]; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
+      for (let k = 0; k < 8; k++) {
+        const a = -Math.PI / 2 + ((k + G.astro[i]) % 8) * Math.PI / 4;
+        if (k === 0) text(signs[i][0], cx + Math.cos(a) * r, cy + Math.sin(a) * r, 34,
+          G.astro[i] === 0 ? '#7ee8a8' : signs[i][2], 'center', 'bold', 'Arial');
+        else circ(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 4, 'rgba(184,205,217,.6)');
+      }
+    });
+    circ(cx, cy, 12, '#c9973f'); circ(cx, cy, 5, '#2a1c08');
+    ctx.fillStyle = '#ffe2a0';
+    ctx.beginPath(); ctx.moveTo(cx - 13, cy - 196); ctx.lineTo(cx + 13, cy - 196); ctx.lineTo(cx, cy - 172); ctx.closePath(); ctx.fill();
+    signs.forEach((sg, i) => {
+      const x = 448 + i * 138;
+      button(x, 540, 124, 46, sg[0] + ' ' + sg[1] + (G.astro[i] === 0 ? ' \u2713' : ' \u21bb'), 'ring' + i, true);
+    });
   } else if (G.panel === 'book') {
-    panelFrame('THE HOLLOW BOOK', '\u201cOn Escaping One\u2019s Own Workshop\u201d \u2014 the middle is carved out.');
+    panelFrame('THE SECRET SHELF', 'Behind the five glyph books: a hollow volume and a lens case.');
     rr(470, 220, 340, 230, 8); ctx.fillStyle = '#8a2a2a'; ctx.fill();
     ctx.strokeStyle = '#e8b64c'; ctx.lineWidth = 3; ctx.stroke();
     rr(500, 248, 280, 174, 6); ctx.fillStyle = '#120a04'; ctx.fill();
     gearShape(640, 335, 62, 11, 0.4, '#e8b64c', '#120a04');
-    text('A heavy Brass Gear rested inside. It is yours now.', 640, 500, 19, '#ffe2a0', 'center', 'bold');
+    drawItemIcon('lens', 730, 335, 1.5);
+    text('Brass Gear + Star Lens taken. Lock 2 of 5 open!', 640, 500, 19, '#ffe2a0', 'center', 'bold');
   }
 }
 
@@ -765,7 +915,7 @@ function drawEnd() {
       ['Time remaining', fmtTime(G.timeLeft)],
       ['Moves', String(G.moves)],
       ['Hints used', String(3 - G.hints)],
-      ['Locks opened', '3 / 3'],
+      ['Locks opened', '5 / 5'],
       ['FINAL SCORE', String(G.score)],
     ];
     rows.forEach((r, i) => {
@@ -877,35 +1027,41 @@ window.addEventListener('keydown', e => {
 
 /* Screenshot states (?shot=...) and a scripted playtest hook. */
 const shot = new URLSearchParams(location.search).get('shot');
-function giveAll() { ['key', 'oil', 'blueprint', 'gear'].forEach(give); }
+function giveAll() { ['key', 'oil', 'blueprint', 'crank', 'gear', 'lens'].forEach(give); }
 if (shot === 'start') {
   G.timeLeft = 11 * 60 + 42; G.moves = 3;
   say('Midnight. The vault door is sealed and the great clock has stopped. Find a way out.');
 } else if (shot === 'play') {
   giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
-  G.bookOpen = G.gearTaken = true; G.gearPlaced = true; G.selected = 'oil';
-  G.timeLeft = 9 * 60 + 17; G.moves = 14; G.score = 1140;
-  G.hover = SPOTS.find(s => s.id === 'gears');
-  say('The brass gear seats onto the empty axle. Now the rusted teeth need oil.');
-} else if (shot === 'clock') {
+  G.bookOpen = G.gearTaken = G.booksSolved = true; G.gearPlaced = true; G.oiled = true;
+  G.selected = 'lens';
+  G.timeLeft = 9 * 60 + 17; G.moves = 19; G.score = 1390;
+  G.hover = SPOTS.find(s => s.id === 'astro');
+  say('Gear seated, teeth oiled. Now break the astrolabe seal.');
+} else if (shot === 'books') {
   giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
-  G.bookOpen = G.gearTaken = G.gearPlaced = G.oiled = true;
-  G.clockH = 7; G.clockM = 20; G.panel = 'clock';
-  G.timeLeft = 7 * 60 + 48; G.moves = 23; G.score = 1260;
-  say('The painting showed 7:25. Five more minutes on the minute hand\u2026');
+  G.bookSeq = [1, 3]; G.panel = 'books';
+  G.timeLeft = 10 * 60 + 3; G.moves = 11; G.score = 1215;
+  say('Moon, then Star \u2014 two soft clicks. The plaque holds the rest of the order.');
+} else if (shot === 'astro') {
+  giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
+  G.bookOpen = G.gearTaken = G.booksSolved = G.gearPlaced = G.oiled = true;
+  G.astro = [0, 0, 3]; G.panel = 'astro';
+  G.timeLeft = 7 * 60 + 48; G.moves = 27; G.score = 1540;
+  say('Sun and Moon aligned. Turn the Star ring home.');
 } else if (shot === 'keypad') {
   giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
-  G.bookOpen = G.gearTaken = G.gearPlaced = G.oiled = true;
+  G.bookOpen = G.gearTaken = G.booksSolved = G.gearPlaced = G.oiled = G.astroSolved = true;
   G.clockH = 7; G.clockM = 25; G.clockSolved = true; G.codeKnown = true;
   G.keypad = '419'; G.panel = 'keypad';
   G.timeLeft = 6 * 60 + 31; G.moves = 28; G.score = 1420;
   say('The bells sang 4 \u00b7 1 \u00b7 9 \u00b7 3. One digit to go.');
 } else if (shot === 'end') {
   giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
-  G.bookOpen = G.gearTaken = G.gearPlaced = G.oiled = true;
+  G.bookOpen = G.gearTaken = G.booksSolved = G.gearPlaced = G.oiled = G.astroSolved = true;
   G.clockH = 7; G.clockM = 25; G.clockSolved = true; G.codeKnown = true;
   G.vaultOpen = true; G.escaped = true; G.state = 'win';
-  G.timeLeft = 6 * 60 + 5; G.moves = 31; G.hints = 2; G.score = 1735;
+  G.timeLeft = 6 * 60 + 5; G.moves = 38; G.hints = 2; G.score = 1985;
   say('Cold night air. You are out!');
 }
 window.__vault = { G, reset, act, panelAct, useHint, give };
