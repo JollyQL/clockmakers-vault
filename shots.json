@@ -12,7 +12,11 @@
     "query": "?shot=astro"
   },
   {
-    "name": "4-end.jpg",
+    "name": "4-organ.jpg",
+    "query": "?shot=organ"
+  },
+  {
+    "name": "5-end.jpg",
     "query": "?shot=end"
   }
 ]
