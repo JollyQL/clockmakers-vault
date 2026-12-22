@@ -1012,11 +1012,98 @@ function drawEnd() {
   button(560, 592, 160, 52, 'PLAY AGAIN', 'reset', true);
 }
 
+function lockCount() {
+  return (G.drawerOpen ? 1 : 0) + (G.booksSolved ? 1 : 0) + (G.astroSolved ? 1 : 0) +
+    (G.chimeSolved ? 1 : 0) + (G.clockSolved ? 1 : 0) + (G.vaultOpen ? 1 : 0);
+}
+/* v4 polish: festoon lights, twinkling stars, objective beacon, lock popup. */
+function drawV4() {
+  // festoon bulb strings sagging across the back wall
+  for (const [y0, sag] of [[86, 34], [86, 34]]) {
+    for (let s = 0; s < 3; s++) {
+      const x0 = 60 + s * 400, x1 = x0 + 400;
+      ctx.strokeStyle = 'rgba(10,16,22,.8)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo((x0 + x1) / 2, y0 + sag * 2, x1, y0); ctx.stroke();
+      const cols = ['#ffd98a', '#8fd6c9', '#f2a65a', '#e88ca0', '#a8c8f0'];
+      for (let i = 1; i < 8; i++) {
+        const t = i / 8, bx = x0 + (x1 - x0) * t;
+        const by = y0 + sag * 2 * 2 * t * (1 - t);
+        const tw = 0.65 + 0.35 * Math.sin(T * 2.4 + i * 1.7 + s * 2.1);
+        const bg = ctx.createRadialGradient(bx, by + 7, 1, bx, by + 7, 17);
+        bg.addColorStop(0, cols[(i + s) % 5]); bg.addColorStop(1, 'rgba(255,217,138,0)');
+        ctx.save(); ctx.globalAlpha = tw; ctx.fillStyle = bg;
+        ctx.fillRect(bx - 17, by - 10, 34, 34); ctx.restore();
+        circ(bx, by + 7, 4.5, cols[(i + s) % 5]);
+      }
+    }
+  }
+  // twinkling stars + shooting star in the window
+  for (let i = 0; i < 26; i++) {
+    const sx = 136 + (i * 53) % 138, sy = 126 + (i * 37) % 150;
+    ctx.save(); ctx.globalAlpha = 0.35 + 0.6 * Math.abs(Math.sin(T * 1.6 + i * 2.3));
+    text('\u2726', sx, sy, 9 + (i % 3) * 3, '#dfeaff', 'center', 'bold', 'Arial'); ctx.restore();
+  }
+  const shoot = (T % 7) / 7;
+  if (shoot < 0.16) {
+    const px = 150 + (shoot / 0.16) * 118, py = 130 + (shoot / 0.16) * 66;
+    ctx.strokeStyle = 'rgba(220,238,255,.9)'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - 34, py - 13); ctx.stroke();
+    circ(px, py, 3, '#ffffff');
+  }
+  // pulsing beacon on the next objective hotspot
+  if (G.state === 'play' && !G.panel) {
+    const nextId = !G.keyTaken ? 'rug' : !G.drawerOpen ? 'drawer' : !G.booksSolved ? 'shelf'
+      : !G.astroSolved ? 'astro' : !G.chimeSolved ? 'organ' : !G.clockSolved ? 'clock' : 'keypad';
+    const s = SPOTS.find(sp => sp.id === nextId);
+    if (s) {
+      const cx = s.x + s.w / 2, cy = s.y - 14 + Math.sin(T * 3.2) * 5;
+      ctx.save(); ctx.globalAlpha = 0.75 + 0.25 * Math.sin(T * 3.2);
+      ctx.fillStyle = '#ffd98a';
+      ctx.beginPath(); ctx.moveTo(cx - 11, cy - 16); ctx.lineTo(cx + 11, cy - 16); ctx.lineTo(cx, cy); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      const pr = 16 + 6 * Math.sin(T * 3.2);
+      ctx.strokeStyle = 'rgba(255,217,138,.55)'; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(cx, s.y + s.h / 2, Math.max(pr, Math.min(s.w, s.h) / 2 + 8), 0, 7); ctx.stroke();
+    }
+  }
+  // lock-progress pips under the checklist
+  for (let i = 0; i < 6; i++) {
+    const px = 34 + i * 24, py = 256;
+    circ(px, py, 9, i < lockCount() ? '#8fd6a8' : 'rgba(20,36,48,.9)');
+    ctx.strokeStyle = '#c9973f'; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(px, py, 9, 0, 7); ctx.stroke();
+    text(i < lockCount() ? '\u2713' : String(i + 1), px, py + 1, 11, i < lockCount() ? '#0c2a1a' : '#8aa4b5', 'center', 'bold', 'Arial');
+  }
+  // cat dream bubble
+  if (G.state === 'play') {
+    const bob = Math.sin(T * 1.4) * 3;
+    rr(584, 544 + bob, 200, 30, 14); ctx.fillStyle = 'rgba(240,246,255,.94)'; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(676, 572 + bob); ctx.lineTo(694, 572 + bob); ctx.lineTo(682, 588 + bob); ctx.closePath(); ctx.fill();
+    text('Miso dreams of brass keys\u2026', 684, 560 + bob, 13, '#24384a', 'center', 'bold', 'Arial');
+  }
+  // floating sparkles around solved machinery
+  ctx.fillStyle = 'rgba(255,226,160,.9)';
+  for (let i = 0; i < 22; i++) {
+    const sx = 90 + (i * 211 + Math.sin(T + i) * 18) % 1120;
+    const sy = 120 + (i * 83 + T * 12) % 400;
+    text('\u2727', sx, sy, 11, 'rgba(255,226,160,.75)', 'center', 'bold', 'Arial');
+  }
+  // lock-solved popup banner
+  if (G.popup && T - G.popupT < 6) {
+    const a = Math.min(1, (6 - (T - G.popupT)) / 0.6, (T - G.popupT) / 0.25 + 0.2);
+    ctx.save(); ctx.globalAlpha = Math.max(0, a);
+    rr(390, 70, 500, 52, 14); ctx.fillStyle = 'rgba(12,42,26,.94)'; ctx.fill();
+    ctx.strokeStyle = '#8fd6a8'; ctx.lineWidth = 2.6; ctx.stroke();
+    text(G.popup, 640, 97, 24, '#c9f2d8', 'center', 'bold', 'Arial');
+    ctx.restore();
+  }
+}
 function draw() {
   buttons.length = 0;
   ctx.save();
   if (G.shake > 0) ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
-  drawRoom(); drawChecklist();
+  drawRoom(); drawChecklist(); drawV4();
   // hover highlight + label
   if (G.state === 'play' && !G.panel && G.hover) {
     const s = G.hover;
@@ -1058,6 +1145,12 @@ function frame(now) {
     }
   }
   if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 26);
+  const lc = lockCount();
+  if (G.lockSeen === undefined) G.lockSeen = lc;
+  if (lc > G.lockSeen) {
+    G.popup = '\u2713 LOCK ' + lc + ' OF 6 OPEN  \u00b7  +250';
+    G.popupT = T; G.lockSeen = lc;
+  }
   draw();
   requestAnimationFrame(frame);
 }
@@ -1111,10 +1204,12 @@ if (shot === 'start') {
 } else if (shot === 'play') {
   giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
   G.bookOpen = G.gearTaken = G.booksSolved = true; G.gearPlaced = true; G.oiled = true;
-  G.selected = 'lens'; G.coins=[0,1];
-  G.timeLeft = 9 * 60 + 17; G.moves = 19; G.score = 1390;
-  G.hover = SPOTS.find(s => s.id === 'astro');
-  say('Gear seated, teeth oiled. Now break the astrolabe seal.');
+  G.astroSolved = true; G.lockSeen = 3;
+  G.popup = '\u2713 LOCK 3 OF 6 OPEN  \u00b7  +250'; G.popupT = -1;
+  G.selected = null; G.coins=[0,1];
+  G.timeLeft = 8 * 60 + 47; G.moves = 24; G.score = 1640;
+  G.hover = SPOTS.find(s => s.id === 'organ');
+  say('The astrolabe seal breaks and the chime organ wakes. Play its tune.');
 } else if (shot === 'books') {
   giveAll(); G.rugLifted = G.keyTaken = G.drawerOpen = G.drawerLooted = true;
   G.bookSeq = [1, 3]; G.panel = 'books';
