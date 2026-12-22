@@ -12,8 +12,9 @@ a star astrolabe seal read through a Star Lens, a five-pipe chime organ
 played low-high-middle-high-low, the great clock's rusted gear mechanism
 set to the painted hour, and the vault door's four-digit keypad sung by
 four bells. Three hidden Moon Coins reward explorers (+50 each), an
-on-screen Escape Plan checklist tracks every lock, and moonbeams and
-animated chimes bring the workshop to life. Six tools (brass key, oil can, blueprint, vault
+on-screen Escape Plan checklist tracks every lock, and moonbeams, festoon lights, twinkling stars, a pulsing next-objective beacon,
+lock-progress pips, a lock-solved popup banner and Miso's dream bubble
+bring the workshop to life. Six tools (brass key, oil can, blueprint, vault
 crank, brass gear, star lens), close-up panels for the glyph books,
 astrolabe, clock, keypad, blueprint and painting, a sleeping cat named
 Miso, full HUD (timer, moves, hints, score, locks 0/6), an inventory bar,
